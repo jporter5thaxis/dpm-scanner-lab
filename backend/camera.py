@@ -248,7 +248,11 @@ class CameraManager:
                     self.error = str(exc)
                     self.state = 'ERROR'
                     retries += 1
-                    if retries >= 3 or self.stop_event.wait(min(retries * 2, 6)):
+                    # A v4l2 read fails whenever another reader of the shared
+                    # virtual camera closes it, and its producer restarts by
+                    # itself. Keep retrying until capture is stopped; other
+                    # sources give up after three attempts.
+                    if (retries >= 3 and self.config.adapter != 'v4l2') or self.stop_event.wait(min(retries * 2, 6)):
                         break
                     self.state = 'RECOVERING'
                 finally:

@@ -11,6 +11,7 @@ import psutil
 from .camera import CameraManager
 from .storage import utcnow
 from .vision import Pipeline, PreviewTracker
+from .watchdog import heartbeat
 
 log = logging.getLogger('dpm')
 
@@ -108,7 +109,11 @@ class Runtime:
         processed = deque(maxlen=100)
         attempts = deque(maxlen=100)
         last_telemetry = 0
+        alive = heartbeat()
         while not self.stop_event.is_set():
+            # Sent from this thread on purpose: a decoder call that never
+            # returns stops the heartbeat and the service is restarted.
+            alive()
             cfg = self.config.settings
             self.resource_pressure = self.telemetry.get('available_ram_mb', 10000) < 512 or self.telemetry.get('system_cpu_percent', 0) > 90
             if self.resource_pressure:
@@ -270,17 +275,19 @@ class Runtime:
         log.info('recording_saved %s', self.record_name)
 
     def status(self):
-        with self.lock:
-            report = {k:v for k,v in (self.report or {}).items() if k!='overlay'}
-            return {'camera': self.camera.status(), 'paused': self.paused, 'processing_fps': self.processing_fps,
-                    'preview': {'fps': self.preview_fps if time.monotonic()-self.preview_captured < 2 else 0,
-                                'resolution': self.preview_resolution,
-                                'age_ms': round((time.monotonic()-self.preview_captured)*1000) if self.preview_captured else None},
-                    'attempts_per_second': self.attempts_per_second, 'drops': self.drops, 'scan_count': self.scan_count,
-                    'failed_decode_calls': self.failed_attempts, 'latest_scan': self.latest_scan, 'session_id': self.session_id,
-                    'trial_active': bool(self.trial), 'recording': bool(self.recording), 'record_name': self.record_name,
-                    'telemetry': self.telemetry, 'resource_pressure': self.resource_pressure,
-                    **self.read_feedback, **report}
+        # Deliberately lock-free: the decode worker holds self.lock for the
+        # whole of each frame, and status must still answer if that stalls.
+        # Every value read here is replaced whole, never mutated in place.
+        report = {k:v for k,v in (self.report or {}).items() if k!='overlay'}
+        return {'camera': self.camera.status(), 'paused': self.paused, 'processing_fps': self.processing_fps,
+                'preview': {'fps': self.preview_fps if time.monotonic()-self.preview_captured < 2 else 0,
+                            'resolution': self.preview_resolution,
+                            'age_ms': round((time.monotonic()-self.preview_captured)*1000) if self.preview_captured else None},
+                'attempts_per_second': self.attempts_per_second, 'drops': self.drops, 'scan_count': self.scan_count,
+                'failed_decode_calls': self.failed_attempts, 'latest_scan': self.latest_scan, 'session_id': self.session_id,
+                'trial_active': bool(self.trial), 'recording': bool(self.recording), 'record_name': self.record_name,
+                'telemetry': self.telemetry, 'resource_pressure': self.resource_pressure,
+                **self.read_feedback, **report}
 
     def close(self):
         self.camera.stop()

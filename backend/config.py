@@ -74,20 +74,70 @@ PRESETS = {
 
 
 class ConfigStore:
-    def __init__(self, directory: Path):
+    """Saved settings. In station mode it also keeps them usable by IoTiView.
+
+    A station is a Jetson whose scanner feeds the IoTiView page. Two saved
+    settings silently break that page, so station mode refuses them and repairs
+    them on load: the browser-camera adapter (IoTiView shows black) and, unless
+    explicitly allowed, QR decoding (the QR reader can stall the decoder).
+    """
+    def __init__(self, directory: Path, station=False, defaults: Path | None = None, allow_qr=False):
         self.path = directory / 'settings.json'
         self.preset_path = directory / 'presets.json'
-        self.settings = Settings(**json.loads(self.path.read_text())) if self.path.exists() else Settings()
+        self.station, self.allow_qr = station, allow_qr
+        self.notes = []
+        self.defaults = json.loads(Path(defaults).read_text()) if station and defaults and Path(defaults).exists() else {}
+        if self.path.exists():
+            self.settings = Settings(**json.loads(self.path.read_text()))
+            repairs = self._station_repairs(self.settings)
+            if repairs:
+                self.settings = Settings(**{**self.settings.model_dump(), **repairs})
+                self._write(self.path, self.settings.model_dump())
+                self.notes.append(f'Station mode repaired saved settings: {repairs}')
+        elif self.defaults:
+            self.settings = Settings(**self.defaults)
+            self._write(self.path, self.settings.model_dump())
+            self.notes.append('Station mode applied the calibrated defaults to a fresh installation')
+        else:
+            self.settings = Settings()
         self.custom = json.loads(self.preset_path.read_text()) if self.preset_path.exists() else {}
+
+    def _station_repairs(self, settings):
+        if not self.station:
+            return {}
+        repairs = {}
+        if settings.adapter == 'browser':
+            repairs.update(adapter=self.defaults.get('adapter', 'v4l2'), device=self.defaults.get('device', 10))
+        if settings.barcode_mode == 'qr_and_data_matrix' and not self.allow_qr:
+            repairs['barcode_mode'] = 'data_matrix'
+        return repairs
+
+    def check(self, settings):
+        """Raise ValueError for settings a station must not save."""
+        if not self.station:
+            return
+        if settings.adapter == 'browser':
+            raise ValueError('Browser camera is disabled on a station: IoTiView needs the Jetson camera feed')
+        if settings.barcode_mode == 'qr_and_data_matrix' and not self.allow_qr:
+            raise ValueError('QR decoding is disabled on a station because the QR reader can stall the decoder; '
+                             'set DPM_ALLOW_QR=1 in the service environment to permit it')
 
     def update(self, data):
         settings = Settings(**{**self.settings.model_dump(), **data})
+        self.check(settings)
         self._write(self.path, settings.model_dump())
         self.settings = settings
         return settings
 
     def presets(self):
-        return {**{name: Settings(**params).model_dump() for name, params in PRESETS.items()}, **self.custom}
+        native = {}
+        for name, params in PRESETS.items():
+            settings = Settings(**params)
+            repairs = self._station_repairs(settings)
+            if 'barcode_mode' in repairs:
+                continue  # A preset whose whole purpose is the disallowed mode.
+            native[name] = Settings(**{**settings.model_dump(), **repairs}).model_dump()
+        return {**native, **self.custom}
 
     def save_preset(self, name):
         if not name.strip() or len(name) > 60 or name in PRESETS:

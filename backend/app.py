@@ -36,7 +36,12 @@ logger.setLevel(logging.INFO)
 handler = RotatingFileHandler(DATA/'scanner.log', maxBytes=2*1024*1024, backupCount=3)
 handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
 logger.addHandler(handler)
-config = ConfigStore(DATA)
+# Station mode: this scanner feeds the IoTiView page on a Jetson. See ConfigStore.
+STATION = os.environ.get('DPM_STATION') == '1'
+config = ConfigStore(DATA, station=STATION, defaults=ROOT/'config'/'calibration.example.json',
+                     allow_qr=os.environ.get('DPM_ALLOW_QR') == '1')
+for note in config.notes:
+    logger.warning(note)
 db = Database(DATA/'lab.sqlite3')
 runtime = Runtime(config, db, MEDIA)
 jobs = ReplayJobs()
@@ -49,9 +54,25 @@ ALLOWED_ORIGINS = ['https://api.iotiview.io', 'https://uat.iotiview.io',
                    'http://localhost:3000']  # local IoTiView client development
 
 
+# Capture is started and stopped by the client (the scan dialog). This marker
+# records that it was running, so a station resumes it after the service is
+# restarted underneath an open dialog, for example by the stall watchdog.
+CAPTURE_WANTED = DATA/'capture-wanted'
+
+
+def remember_capture(wanted):
+    try:
+        CAPTURE_WANTED.touch() if wanted else CAPTURE_WANTED.unlink(missing_ok=True)
+    except OSError:
+        logger.warning('Could not record capture state')
+
+
 @asynccontextmanager
 async def lifespan(app):
     runtime.start_worker()
+    if STATION and CAPTURE_WANTED.exists() and config.settings.adapter == 'v4l2':
+        logger.warning('Resuming capture that was running before the service restarted')
+        runtime.camera.start(config.settings)
     yield
     runtime.close()
 
@@ -73,8 +94,11 @@ async def access(request: Request, call_next):
 
 # Added after access() so it wraps it: preflights are answered first, and
 # rejections still carry CORS headers the client can read.
+# allow_private_network: Chromium preflights requests from the public IoTiView
+# origins to this loopback service and blocks them without an explicit opt-in.
 app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS,
-                   allow_methods=['GET','POST','PATCH'], allow_headers=['Content-Type'])
+                   allow_methods=['GET','POST','PATCH'], allow_headers=['Content-Type'],
+                   allow_private_network=True)
 
 
 @app.exception_handler(ValueError)
@@ -96,9 +120,30 @@ def media_path(name):
     return p
 
 
+def source_commit():
+    """Deployed git commit, read without running git. None for a copy without history."""
+    try:
+        head = (ROOT/'.git'/'HEAD').read_text().strip()
+        if not head.startswith('ref: '):
+            return head[:12]
+        reference = head[5:]
+        if (ROOT/'.git'/reference).exists():
+            return (ROOT/'.git'/reference).read_text().strip()[:12]
+        for line in (ROOT/'.git'/'packed-refs').read_text().splitlines():
+            if line.endswith(' '+reference):
+                return line.split()[0][:12]
+    except OSError:
+        pass
+    return None
+
+
+COMMIT = source_commit()
+
+
 @app.get('/api/health')
 def health():
-    return {'service':'DPM Scanner Lab', 'version':'0.1.0', 'auth_required':bool(AUTH_TOKEN)}
+    return {'service':'DPM Scanner Lab', 'version':'0.1.0', 'commit':COMMIT, 'station':STATION,
+            'auth_required':bool(AUTH_TOKEN)}
 
 
 @app.post('/api/login')
@@ -157,6 +202,7 @@ def update_settings(data: dict):
         if any(k in data and data[k]!=getattr(config.settings,k) for k in hardware) and runtime.camera.state not in ('STOPPED','ERROR'):
             raise RuntimeError('Stop the camera before changing its adapter, resolution or frame rate')
         prepared = Settings(**{**config.settings.model_dump(), **data})
+        config.check(prepared)
         if prepared.adapter == 'v4l2' and prepared.device == 10 and any(getattr(prepared, key) != getattr(config.settings, key) for key in ('width','height','fps')):
             if camera_controls_status().get('available') and (prepared.width, prepared.height, prepared.fps) != (1920,1080,30):
                 raise RuntimeError('This camera feed uses 1920×1080 at a requested 30 fps; adjust exposure controls without changing its capture format')
@@ -197,7 +243,9 @@ def camera_action(action: str):
                 runtime.reset_reads()
                 runtime.paused = False
             runtime.camera.start(config.settings)
+            remember_capture(True)
         elif action == 'stop':
+            remember_capture(False)
             runtime.camera.stop()
             runtime.raw = runtime.jpeg = runtime.report = None
             runtime.pipeline.reset()
