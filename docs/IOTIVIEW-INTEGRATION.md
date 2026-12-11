@@ -84,6 +84,17 @@ business-level idempotency rather than treating a tracking outline as a receipt.
 | `GET /api/export/calibration` | Export settings plus requested native controls |
 | `POST /api/camera/start` | Start shared application capture consumer |
 
+Chromium treats a call from the public IoTiView origin to `127.0.0.1` as a
+private-network request and preflights it. The scanner answers that preflight
+for the IoTiView origins listed in `backend/app.py`; the operator must also
+accept Chromium's local-network prompt once per station.
+
+The client owns capture: start it when the scan dialog opens and stop it when
+the dialog closes. If the scanner restarts underneath an open dialog, a station
+resumes capture by itself, but the `/api/stream` connection ends and the client
+must reconnect. `GET /api/health` reports the deployed commit and whether
+station mode is on.
+
 Settings include source format and native controls. Apply hardware controls
 before persisting a claimed change, as the current API does. Import the
 `settings` member from a full diagnostic export, or use the settings-only

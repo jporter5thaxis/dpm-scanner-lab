@@ -1,3 +1,9 @@
+# systemd SYSTEM unit template. install.sh replaces @DIR@ and writes it to
+# /etc/systemd/system/csi-webcam.service.
+#
+# Owns the IMX219: nvarguscamerasrc sensor 0 -> /dev/video10 (v4l2loopback),
+# with bounded exposure controls on 127.0.0.1:8096. The scanner and the browser
+# read /dev/video10; nothing else may open the CSI sensor directly.
 [Unit]
 Description=IMX219 camera producer and bounded local controls
 After=nvargus-daemon.service
@@ -6,10 +12,10 @@ Requires=nvargus-daemon.service
 [Service]
 Type=simple
 ExecStartPre=/sbin/modprobe v4l2loopback
-# Replace SCANNER_USER and verify the file belongs to this camera's scanner.
-Environment=DPM_CAMERA_SETTINGS=/home/SCANNER_USER/dpm-scanner-lab/data/settings.json
+# Exposure settings saved by this station's scanner are applied at every start.
+Environment=DPM_CAMERA_SETTINGS=@DIR@/data/settings.json
 ExecStart=/usr/bin/python3 -u /usr/local/lib/dpm-scanner-lab/jetson-calibration-camera.py
-Restart=on-failure
+Restart=always
 RestartSec=3
 TimeoutStopSec=15
 NoNewPrivileges=true

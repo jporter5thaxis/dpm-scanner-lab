@@ -1,22 +1,30 @@
-# Root-free deployment for the confirmed SSH account.
-# Starts with the user's session. Boot without login requires enabling linger.
+# systemd USER unit template for a Jetson station. install.sh replaces @DIR@ and
+# @HOST@ and writes it to ~/.config/systemd/user/dpm-scanner-lab.service.
+# Boot without login requires linger, which install.sh enables.
 [Unit]
-Description=DPM Scanner Lab (isolated user deployment)
+Description=DPM Scanner Lab: Data Matrix reader for IoTiView (:8095)
 After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/dpm-scanner-lab
-EnvironmentFile=%h/dpm-scanner-lab/data/service.env
-Environment=DPM_DATA=%h/dpm-scanner-lab/data
+WorkingDirectory=@DIR@
+EnvironmentFile=@DIR@/data/service.env
+Environment=DPM_DATA=@DIR@/data
 Environment=DPM_RESTRICT_WRITES=1
+# Station mode keeps the settings IoTiView depends on: Jetson camera feed and
+# Data Matrix only. Add DPM_ALLOW_QR=1 to data/service.env to permit QR codes.
+Environment=DPM_STATION=1
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=OPENBLAS_NUM_THREADS=2
 Environment=OMP_NUM_THREADS=2
 UnsetEnvironment=DISPLAY WAYLAND_DISPLAY XAUTHORITY
-ExecStart=%h/dpm-scanner-lab/.venv/bin/python scripts/run.py --host 0.0.0.0 --port 8095
+ExecStart=@DIR@/.venv/bin/python scripts/run.py --host @HOST@ --port 8095
+# The decode loop sends a heartbeat. If a decoder call never returns, systemd
+# aborts the service after 30 s and Restart brings it back.
+WatchdogSec=30
+NotifyAccess=main
 Restart=on-failure
-RestartSec=10
+RestartSec=3
 TimeoutStopSec=20
 KillMode=control-group
 NoNewPrivileges=true

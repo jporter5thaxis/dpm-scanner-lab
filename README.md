@@ -83,9 +83,17 @@ for release-matched NVIDIA system packages.
 
 ## Jetson installation
 
-Follow [the station setup guide](docs/JETSON-SETUP.md). It covers prerequisites,
-the native producer, bounded live controls, application service and calibration.
-This repository does not flash a board or choose its boot overlay automatically.
+```sh
+git clone https://github.com/jporter5thaxis/dpm-scanner-lab.git ~/dpm-scanner-lab
+cd ~/dpm-scanner-lab
+./install.sh
+```
+
+`install.sh` installs the camera producer, the scanner service and the
+calibration, then runs `scripts/check-station.py` and fails if the station is
+not ready. [The station setup guide](docs/JETSON-SETUP.md) covers options,
+station mode, recovery behavior and camera bring-up. This repository does not
+flash a board or choose its boot overlay automatically.
 
 The verified reference used Ubuntu 24.04.4, NVIDIA L4T R39.2.0 and kernel
 6.8.12-1021-tegra. R39 is the NVIDIA release number, not an Ubuntu version.
@@ -105,6 +113,10 @@ capture and camera-control logic otherwise follow the working reference.
 | `backend/runtime.py` | Independent decode/preview workers, events and telemetry |
 | `backend/vision.py` | DPM acquisition, tracking, validation and duplicate policy |
 | `backend/app.py` | MJPEG/SSE, calibration and settings API, lab workflows |
+| `backend/config.py` | Validated settings; station-mode rules and repairs |
+| `backend/watchdog.py` | Decode-loop heartbeat for the systemd stall watchdog |
+| `install.sh`, `deploy/` | Station installer, service units, v4l2loopback configuration |
+| `scripts/check-station.py` | Pass/fail check of an installed station |
 | `frontend/` | Operator UI, live sliders and full camera view |
 | `config/` | Reusable calibration examples without station identity |
 
@@ -128,9 +140,10 @@ retain its authentication and holder-authorization boundary. The camera-control
 listener remains on `127.0.0.1:8096`.
 
 All viewers share the same scanner consumer. Closing the scan dialog stops that
-consumer. The user service starts with the login session unless an administrator
-chooses a different lifecycle. These behaviors need deliberate adaptation for
-multi-user production deployments.
+consumer. A station installed with `install.sh` starts its service at boot
+(linger), listens on loopback only, and restarts itself if the decoder stalls.
+A service started by hand follows the login session. These behaviors need
+deliberate adaptation for multi-user production deployments.
 
 The two small helpers under `deploy/camera-r39/` are retained for historical
 configuration-validation tests; they are not an instruction to update a working
